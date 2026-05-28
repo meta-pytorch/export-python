@@ -1,3 +1,9 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
 """AST-based source-to-source transforms for raw Inductor output → standalone Python.
 
 Takes raw Inductor-generated Python code (from run_and_get_code) and produces
