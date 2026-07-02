@@ -71,6 +71,37 @@ kernel = torch_export_python(rms_norm, args, dynamic_shapes={
 })
 ```
 
+### Flex attention
+
+`flex_attention` kernels can be exported too.  Keep the block mask tensors in
+the argument list so the generated code has no extra runtime state:
+
+```python
+import torch
+from torch.nn.attention.flex_attention import BlockMask, create_block_mask, flex_attention
+from torch_export_python import torch_export_python
+
+def causal_mask(b, h, q_idx, kv_idx):
+    return q_idx >= kv_idx
+
+def causal_flex(q, k, v, kv_num_blocks, kv_indices, full_kv_num_blocks, full_kv_indices):
+    block_mask = BlockMask.from_kv_blocks(
+        kv_num_blocks, kv_indices, full_kv_num_blocks, full_kv_indices,
+        BLOCK_SIZE=128, mask_mod=causal_mask, seq_lengths=(128, 128),
+        compute_q_blocks=False,
+    )
+    return flex_attention(q, k, v, block_mask=block_mask)
+
+q = torch.randn(1, 1, 128, 64, device="cuda", dtype=torch.bfloat16)
+k = torch.randn_like(q)
+v = torch.randn_like(q)
+block_mask = create_block_mask(causal_mask, None, None, 128, 128, device="cuda")
+args = (q, k, v, block_mask.kv_num_blocks, block_mask.kv_indices,
+        block_mask.full_kv_num_blocks, block_mask.full_kv_indices)
+
+kernel = torch_export_python(causal_flex, args)
+```
+
 ### Saving and loading
 
 The generated source depends only on `torch`, `triton`, and

@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from tests.snapshots import rms_norm, xsa_fwd
 from torch.export import Dim
+
+from tests.snapshots import flex_attention, rms_norm, xsa_fwd
 from torch_export_python import torch_export_python
 from torch_export_python._testing import gpu_only
 from torch_export_python.export import DynamicShapes
@@ -104,6 +105,17 @@ def test_rms_norm_e2e() -> None:
 
     exported_result = kernel.run(*args)
     compiled_result = _compile_reference(rms_norm.fn, args, rms_norm.DYNAMIC_SHAPES)
+    _assert_bitwise_equal(exported_result, compiled_result)
+
+
+@gpu_only
+def test_flex_attention_e2e() -> None:
+    args = flex_attention.make_args()
+
+    kernel = torch_export_python(flex_attention.flex_attention_causal, args)
+
+    exported_result = kernel.run(*args)
+    compiled_result = _compile_reference(flex_attention.flex_attention_causal, args)
     _assert_bitwise_equal(exported_result, compiled_result)
 
 

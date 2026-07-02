@@ -52,6 +52,9 @@ class _KernelMeta:
         "reduction_hint",
         "constexpr_params",
         "non_constexpr_params",
+        "num_warps",
+        "num_stages",
+        "inductor_meta",
     )
 
     def __init__(
@@ -61,12 +64,18 @@ class _KernelMeta:
         reduction_hint: str,
         constexpr_params: list[str],
         non_constexpr_params: list[str],
+        num_warps: int | None = None,
+        num_stages: int | None = None,
+        inductor_meta: dict[str, object] | None = None,
     ) -> None:
         self.heuristic_type = heuristic_type
         self.size_hints = size_hints
         self.reduction_hint = reduction_hint
         self.constexpr_params = constexpr_params
         self.non_constexpr_params = non_constexpr_params
+        self.num_warps = num_warps
+        self.num_stages = num_stages
+        self.inductor_meta = inductor_meta or {}
 
 
 def _extract_and_inline_kernels(src: str) -> tuple[str, dict[str, _KernelMeta]]:
@@ -169,13 +178,17 @@ def _parse_and_clean_kernel(kernel_src: str) -> tuple[_KernelMeta, str]:
             break
     assert heuristic_dec is not None, "No @triton_heuristics decorator found"
 
+    heuristic_type = heuristic_dec.func.attr
     constexpr_params, non_constexpr_params = _classify_params(func_def)
     meta = _KernelMeta(
-        heuristic_type=heuristic_dec.func.attr,
+        heuristic_type=heuristic_type,
         size_hints=_extract_size_hints(heuristic_dec),
         reduction_hint=_extract_reduction_hint(heuristic_dec),
         constexpr_params=constexpr_params,
         non_constexpr_params=non_constexpr_params,
+        num_warps=_extract_int_kwarg(heuristic_dec, "num_warps"),
+        num_stages=_extract_int_kwarg(heuristic_dec, "num_stages"),
+        inductor_meta=_extract_inductor_meta(heuristic_dec),
     )
 
     lines = kernel_src.split("\n")
@@ -201,6 +214,27 @@ def _extract_reduction_hint(decorator: ast.Call) -> str:
         if kw.arg == "reduction_hint" and isinstance(kw.value, ast.Attribute):
             return kw.value.attr
     return "DEFAULT"
+
+
+def _extract_int_kwarg(decorator: ast.Call, name: str) -> int | None:
+    for kw in decorator.keywords:
+        if kw.arg == name and isinstance(kw.value, ast.Constant):
+            value = kw.value.value
+            if isinstance(value, int):
+                return value
+    return None
+
+
+def _extract_inductor_meta(decorator: ast.Call) -> dict[str, object]:
+    for kw in decorator.keywords:
+        if kw.arg == "inductor_meta":
+            try:
+                value = ast.literal_eval(kw.value)
+            except (ValueError, SyntaxError):
+                return {}
+            if isinstance(value, dict):
+                return value
+    return {}
 
 
 def _classify_params(
@@ -248,23 +282,10 @@ def _convert_run_to_launch(src: str, kernel_meta: dict[str, _KernelMeta]) -> str
 
         pos_args = [ast.get_source_segment(src, arg) or "" for arg in call.args]
 
-        launch = _launch_params(meta)
-        num_warps = launch.pop("num_warps", 4)
-        num_stages = launch.pop("num_stages", 1)
-
-        xnumel_idx = _xnumel_param_index(meta)
-        if xnumel_idx is not None and xnumel_idx < len(pos_args):
-            xnumel_expr = pos_args[xnumel_idx]
+        if meta.heuristic_type == "template":
+            grid_args, all_args = _template_launch_args(meta, pos_args)
         else:
-            xnumel_expr = pos_args[-2] if len(pos_args) >= 2 else "1"
-
-        xblock = launch.get("XBLOCK", 1)
-        grid_args = [f"triton.cdiv({xnumel_expr}, {xblock})", "1", "1"]
-
-        all_args: list[str] = list(pos_args)
-        all_args.extend(f"{k}={v}" for k, v in launch.items())
-        all_args.append(f"num_warps={num_warps}")
-        all_args.append(f"num_stages={num_stages}")
+            grid_args, all_args = _heuristic_launch_args(meta, pos_args)
 
         replacement = _format_triton_launch(
             kernel_name, grid_args, all_args, call.col_offset
@@ -275,6 +296,62 @@ def _convert_run_to_launch(src: str, kernel_meta: dict[str, _KernelMeta]) -> str
         src = src[:start] + replacement + src[end:]
 
     return src
+
+
+def _heuristic_launch_args(
+    meta: _KernelMeta, pos_args: list[str]
+) -> tuple[list[str], list[str]]:
+    launch = _launch_params(meta)
+    num_warps = launch.pop("num_warps", 4)
+    num_stages = launch.pop("num_stages", 1)
+
+    xnumel_idx = _xnumel_param_index(meta)
+    if xnumel_idx is not None and xnumel_idx < len(pos_args):
+        xnumel_expr = pos_args[xnumel_idx]
+    else:
+        xnumel_expr = pos_args[-2] if len(pos_args) >= 2 else "1"
+
+    xblock = launch.get("XBLOCK", 1)
+    grid_args = [f"triton.cdiv({xnumel_expr}, {xblock})", "1", "1"]
+
+    all_args: list[str] = list(pos_args)
+    all_args.extend(f"{k}={v}" for k, v in launch.items())
+    all_args.append(f"num_warps={num_warps}")
+    all_args.append(f"num_stages={num_stages}")
+    return grid_args, all_args
+
+
+def _template_launch_args(
+    meta: _KernelMeta, pos_args: list[str]
+) -> tuple[list[str], list[str]]:
+    if meta.inductor_meta.get("grid_type") != "FixedGrid":
+        raise ValueError(
+            "Only FixedGrid @triton_heuristics.template kernels are supported"
+        )
+
+    extra_launcher_args = meta.inductor_meta.get("extra_launcher_args")
+    if not (
+        isinstance(extra_launcher_args, list)
+        and all(isinstance(arg, str) for arg in extra_launcher_args)
+    ):
+        raise ValueError(
+            "FixedGrid template kernels must provide extra_launcher_args"
+        )
+
+    n_grid_args = len(extra_launcher_args)
+    if n_grid_args > 3:
+        raise ValueError("Triton launch grids with more than 3 dims are unsupported")
+    if len(pos_args) < n_grid_args:
+        raise ValueError("Template kernel launch is missing FixedGrid arguments")
+
+    kernel_args = pos_args[: len(pos_args) - n_grid_args]
+    grid_args = pos_args[len(pos_args) - n_grid_args :]
+    grid_args.extend(["1"] * (3 - len(grid_args)))
+
+    all_args = list(kernel_args)
+    all_args.append(f"num_warps={meta.num_warps or 4}")
+    all_args.append(f"num_stages={meta.num_stages or 1}")
+    return grid_args, all_args
 
 
 def _xnumel_param_index(meta: _KernelMeta) -> int | None:
@@ -290,7 +367,11 @@ def _launch_params(meta: _KernelMeta) -> dict[str, int]:
     from torch._inductor.runtime.hints import ReductionHint
     from torch._inductor.runtime.triton_heuristics import (
         persistent_reduction as persistent_reduction_heuristic,
+    )
+    from torch._inductor.runtime.triton_heuristics import (
         pointwise as pointwise_heuristic,
+    )
+    from torch._inductor.runtime.triton_heuristics import (
         reduction as reduction_heuristic,
     )
 
@@ -304,6 +385,7 @@ def _launch_params(meta: _KernelMeta) -> dict[str, int]:
 
     triton_meta: dict[str, object] = {
         "native_matmul": False,
+        "device": _heuristic_device_properties(),
         "signature": dict.fromkeys(
             meta.non_constexpr_params + meta.constexpr_params, ""
         ),
@@ -320,6 +402,7 @@ def _launch_params(meta: _KernelMeta) -> dict[str, int]:
     kwargs: dict[str, object] = {
         "size_hints": meta.size_hints,
         "triton_meta": triton_meta,
+        "inductor_meta": dict(meta.inductor_meta),
         "return_configs": True,
     }
     if meta.heuristic_type != "pointwise":
@@ -336,6 +419,26 @@ def _launch_params(meta: _KernelMeta) -> dict[str, int]:
     result["num_warps"] = config.num_warps
     result["num_stages"] = config.num_stages
     return result
+
+
+def _heuristic_device_properties() -> object:
+    import torch
+    from torch._inductor.runtime.hints import DeviceProperties
+
+    if torch.cuda.is_available():
+        return DeviceProperties.create(torch.device("cuda", torch.cuda.current_device()))
+
+    return DeviceProperties(
+        type="cuda",
+        index=0,
+        multi_processor_count=1,
+        cc=0,
+        major=None,
+        regs_per_multiprocessor=None,
+        max_threads_per_multi_processor=None,
+        max_threads_per_block=1024,
+        warp_size=32,
+    )
 
 
 # ---------------------------------------------------------------------------
