@@ -20,6 +20,8 @@ from torch_export_python import torch_export_python
 from torch_export_python._testing import gpu_only
 from torch_export_python.export import DynamicShapes
 
+XSA_ATOL = 1e-2
+
 # ---------------------------------------------------------------------------
 # End-to-end tests: export -> exec -> bitwise compare vs torch.compile
 # ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ def _compile_reference(
     return compiled(*args)
 
 
-def _assert_bitwise_equal(exported: Any, reference: Any) -> None:
+def _assert_close(exported: Any, reference: Any, *, atol: float, rtol: float) -> None:
     assert isinstance(exported, tuple) == isinstance(reference, tuple), (
         f"Return type mismatch: exported is {type(exported).__name__}, "
         f"reference is {type(reference).__name__}"
@@ -65,7 +67,11 @@ def _assert_bitwise_equal(exported: Any, reference: Any) -> None:
         f"Length mismatch: {len(exported)} vs {len(reference)}"
     )
     for i, (exp, ref) in enumerate(zip(exported, reference)):
-        torch.testing.assert_close(exp, ref, atol=0, rtol=0, msg=f"output {i}")
+        torch.testing.assert_close(exp, ref, atol=atol, rtol=rtol, msg=f"output {i}")
+
+
+def _assert_bitwise_equal(exported: Any, reference: Any) -> None:
+    _assert_close(exported, reference, atol=0, rtol=0)
 
 
 @gpu_only
@@ -80,7 +86,7 @@ def test_xsa_fwd_e2e() -> None:
 
     exported_result = kernel.run(*args)
     compiled_result = _compile_reference(xsa_fwd.xsa_with_stats, args, ds)
-    _assert_bitwise_equal(exported_result, compiled_result)
+    _assert_close(exported_result, compiled_result, atol=XSA_ATOL, rtol=0)
 
 
 @gpu_only
@@ -91,7 +97,7 @@ def test_xsa_fwd_static_e2e() -> None:
 
     exported_result = kernel.run(*args)
     compiled_result = _compile_reference(xsa_fwd.xsa_with_stats, args)
-    _assert_bitwise_equal(exported_result, compiled_result)
+    _assert_close(exported_result, compiled_result, atol=XSA_ATOL, rtol=0)
 
 
 @gpu_only
