@@ -290,7 +290,11 @@ def _launch_params(meta: _KernelMeta) -> dict[str, int]:
     from torch._inductor.runtime.hints import ReductionHint
     from torch._inductor.runtime.triton_heuristics import (
         persistent_reduction as persistent_reduction_heuristic,
+    )
+    from torch._inductor.runtime.triton_heuristics import (
         pointwise as pointwise_heuristic,
+    )
+    from torch._inductor.runtime.triton_heuristics import (
         reduction as reduction_heuristic,
     )
 

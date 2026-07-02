@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 import torch
+
 from tests.conftest import discover_all_specs
 from torch_export_python._testing import SnapshotSpec
 

@@ -16,12 +16,13 @@ import re
 
 import pytest
 import torch
+
 from tests.conftest import (
     _ACCEPT,
-    _hash_outputs,
-    _parse_expected,
     _SNAPSHOT_DIR,
     _SNAPSHOT_PATTERN,
+    _hash_outputs,
+    _parse_expected,
     _spec_for_snapshot,
     _strip_generated_header,
     _write_expected,
