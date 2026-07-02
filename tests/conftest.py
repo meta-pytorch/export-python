@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+
 from torch_export_python._testing import SnapshotSpec
 
 _ACCEPT = os.environ.get("EXPECTTEST_ACCEPT") == "1"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import torch
 from torch.export import Dim
+
 from torch_export_python._testing import SnapshotSpec
 
 B = Dim("B")
